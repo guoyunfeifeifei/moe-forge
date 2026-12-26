@@ -1,0 +1,14 @@
+build/*
+!build/*.txt
+!build/.gitkeep
+*.exe
+*.obj
+*.lib
+*.exp
+*.bin
+*.pyc
+__pycache__/
+*.log
+qwen4_snapshots/
+models/
+.env

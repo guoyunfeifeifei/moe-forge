@@ -1,0 +1,11 @@
+@echo off
+setlocal
+call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" >nul
+set NASM=D:\llm-bench\tools\nasm-2.16.03\nasm.exe
+set NVCC=D:\AI\cuda\bin\nvcc.exe
+if not exist build mkdir build
+"%NASM%" -f win64 -o build\kernels.obj src\kernels.asm
+if errorlevel 1 exit /b 1
+"%NVCC%" -O3 -std=c++20 -arch=sm_75 -Xcompiler "/O2 /EHsc /W3 /utf-8 /arch:AVX2" -Isrc src\gpu.cu src\gpu_qwen4.cu src\gguf.cpp src\quant_ref.cpp src\engine_qwen4.cpp build\kernels.obj psapi.lib -o build\moe-forge-qwen4.exe
+if errorlevel 1 exit /b 1
+echo BUILD OK: build\moe-forge-qwen4.exe

@@ -1,0 +1,52 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:#0b1220;color:#e8f1ff;font-family:'Segoe UI',Arial,sans-serif;-webkit-font-smoothing:antialiased}
+.card{position:relative;overflow:hidden;background:radial-gradient(1200px 600px at 85% 10%,rgba(56,189,248,.16),transparent 60%),radial-gradient(900px 500px at 0% 100%,rgba(251,191,36,.10),transparent 55%),#0b1220}
+.grid{position:absolute;inset:0;background-image:linear-gradient(rgba(148,163,184,.07) 1px,transparent 1px),linear-gradient(90deg,rgba(148,163,184,.07) 1px,transparent 1px);background-size:48px 48px;mask-image:linear-gradient(180deg,rgba(0,0,0,.9),transparent 95%)}
+.pill{display:inline-block;border:1px solid rgba(56,189,248,.35);background:rgba(56,189,248,.08);color:#7dd3fc;border-radius:999px;padding:8px 18px;font-weight:700;letter-spacing:.12em;font-size:17px}
+h1{font-weight:800;letter-spacing:-.02em;line-height:1.03;color:#f8fafc}
+.accent{color:#38bdf8}.amber{color:#fbbf24}.green{color:#34d399}.red{color:#fb7185}.muted{color:#94a3b8}
+.small{font-size:18px;color:#94a3b8;line-height:1.45}
+
+body{width:1600px;height:900px}
+.card{width:1600px;height:900px;padding:46px 60px}
+.eyebrow{font-size:15px;letter-spacing:.16em;color:#7dd3fc;font-weight:700}
+h2{font-size:46px;margin-top:8px;letter-spacing:-.02em;line-height:1.1}
+.sub{font-size:19px;color:#94a3b8;margin-top:8px}
+.callout{position:absolute;right:60px;top:52px;background:rgba(52,211,153,.10);border:1px solid rgba(52,211,153,.35);border-radius:14px;padding:13px 18px;text-align:right}
+.callout b{font-size:33px;color:#34d399;display:block;font-weight:800;letter-spacing:-.02em}
+.callout span{font-size:14px;color:#a7f3d0}
+.chart{margin-top:34px}
+.row{display:grid;grid-template-columns:370px 1fr 118px;align-items:center;gap:16px;height:62px}
+.label{font-size:18px;color:#e2e8f0;text-align:right;line-height:1.2}
+.label small{display:block;font-size:13px;color:#64748b;margin-top:3px}
+.track{height:34px;background:rgba(148,163,184,.10);border-radius:9px;overflow:hidden;position:relative}
+.bar{height:100%;border-radius:9px;display:flex;align-items:center;justify-content:flex-end;padding-right:12px;font-size:15px;font-weight:800;color:#07111f;min-width:44px}
+.val{font-size:20px;font-weight:800;color:#f8fafc;padding-left:10px}
+.green{background:linear-gradient(90deg,#059669,#34d399)}.blue{background:linear-gradient(90deg,#0369a1,#38bdf8)}.amber{background:linear-gradient(90deg,#b45309,#fbbf24)}.red{background:linear-gradient(90deg,#9f1239,#fb7185)}.gray{background:linear-gradient(90deg,#475569,#94a3b8)}
+.divider{height:1px;background:rgba(148,163,184,.16);margin:10px 0}
+.group{font-size:13px;letter-spacing:.12em;color:#64748b;font-weight:700;margin:14px 0 4px 0;text-align:right}
+.foot{margin-top:22px;font-size:15px;color:#94a3b8;line-height:1.5;display:flex;justify-content:space-between;gap:30px}
+.foot b{color:#cbd5e1}
+.axis{display:grid;grid-template-columns:370px 1fr 118px;gap:16px;margin-top:2px;font-size:12px;color:#64748b}
+.ticks{display:flex;justify-content:space-between;padding-right:2px}
+</style></head><body><div class="card"><div class="grid"></div>
+<div class="eyebrow">DECODE SPEED · SAME HARDWARE · SAME MODEL · SAME 256K CONTEXT</div>
+<h2>Same 6GB card. Same 35B model. Same 256K context.</h2>
+<div class="sub">Greedy decode, France prompt, Qwen4-35B-A3B UD-Q4_K_M, RTX 2060 6GB Laptop + Ryzen 7 4800H + 32GB DDR4-3200.</div>
+<div class="callout"><b>4.9 to 5.4x</b><span>vs llama.cpp, exact FP16 KV</span></div>
+<div class="chart">
+  <div class="group">THIS ENGINE · SELF-WRITTEN C++ / CUDA / NASM</div>
+  <div class="row"><div class="label">Full hot cache + cold preload<small>818 slots · 80.5% hit</small></div><div class="track"><div class="bar green" style="width:90.4%">40.7 tok/s</div></div><div class="val">24.8 ms</div></div>
+  <div class="row"><div class="label">No hot cache · cold preload<small>pure CPU expert path</small></div><div class="track"><div class="bar blue" style="width:48.6%">21.88</div></div><div class="val">45.7 ms</div></div>
+  <div class="row"><div class="label">No hot cache · no preload<small>worst-case CPU path</small></div><div class="track"><div class="bar blue" style="width:40.5%">18.24</div></div><div class="val">54.8 ms</div></div>
+  <div class="divider"></div>
+  <div class="group">LLAMA.CPP b13132 · SAME GGUF · SAME MACHINE</div>
+  <div class="row"><div class="label">q4_0 KV<small>lossy KV · output branches shift</small></div><div class="track"><div class="bar amber" style="width:26.3%">10.71</div></div><div class="val">93.3 ms</div></div>
+  <div class="row"><div class="label">q8_0 KV<small>lossy KV</small></div><div class="track"><div class="bar amber" style="width:24.0%">9.76</div></div><div class="val">102.5 ms</div></div>
+  <div class="row"><div class="label">FP16 KV offload<small>the fair exact-KV baseline</small></div><div class="track"><div class="bar red" style="width:20.0%">8.15</div></div><div class="val">122.7 to 134.2 ms</div></div>
+  <div class="row"><div class="label">-nkvo · FP16 KV on host<small>CPU-side KV fallback</small></div><div class="track"><div class="bar gray" style="width:4.6%">1.71</div></div><div class="val">583.6 ms</div></div>
+</div>
+<div class="axis"><div></div><div class="ticks"><span>0</span><span>10</span><span>20</span><span>30</span><span>40</span><span>45 tok/s</span></div><div></div></div>
+<div class="foot"><div><b>Why 4.9x?</b> llama.cpp keeps all 40 expert layers on CPU and rebuilds generic graphs per token. This engine keeps 818 hot experts in VRAM, gathers each selected KV row across PCIe once, and fuses each layer into one CUDA Graph.</div><div style="width:420px"><b>Fairness note:</b> engine rows use a France-trained frequency profile; no-hot rows show the kernel advantage without it. llama.cpp KV rows are extra lossy configs; the FP16-KV row is the primary comparison.</div></div>
+</div></body></html>

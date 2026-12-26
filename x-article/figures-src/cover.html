@@ -1,0 +1,63 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:#0b1220;color:#e8f1ff;font-family:'Segoe UI',Arial,sans-serif;-webkit-font-smoothing:antialiased}
+.card{position:relative;overflow:hidden;background:radial-gradient(1200px 600px at 85% 10%,rgba(56,189,248,.16),transparent 60%),radial-gradient(900px 500px at 0% 100%,rgba(251,191,36,.10),transparent 55%),#0b1220}
+.grid{position:absolute;inset:0;background-image:linear-gradient(rgba(148,163,184,.07) 1px,transparent 1px),linear-gradient(90deg,rgba(148,163,184,.07) 1px,transparent 1px);background-size:48px 48px;mask-image:linear-gradient(180deg,rgba(0,0,0,.9),transparent 95%)}
+.pill{display:inline-block;border:1px solid rgba(56,189,248,.35);background:rgba(56,189,248,.08);color:#7dd3fc;border-radius:999px;padding:8px 18px;font-weight:700;letter-spacing:.12em;font-size:17px}
+h1{font-weight:800;letter-spacing:-.02em;line-height:1.03;color:#f8fafc}
+.accent{color:#38bdf8}.amber{color:#fbbf24}.green{color:#34d399}.red{color:#fb7185}.muted{color:#94a3b8}
+.small{font-size:18px;color:#94a3b8;line-height:1.45}
+
+body{width:1600px;height:640px}
+.card{width:1600px;height:640px;padding:54px 64px 48px 68px}
+.left{position:absolute;left:68px;top:50px;width:990px}
+.pill{font-size:15px;padding:7px 16px}
+h1{font-size:82px;margin-top:26px}
+h1 .line2{font-size:64px;color:#cbd5e1;font-weight:750;display:block;margin-top:8px}
+.sub{margin-top:20px;font-size:25px;color:#94a3b8;line-height:1.35}
+.stats{position:absolute;left:68px;bottom:42px;display:flex;gap:16px}
+.stat{background:rgba(15,23,42,.82);border:1px solid rgba(148,163,184,.22);border-radius:16px;padding:15px 20px;min-width:250px}
+.stat b{font-size:34px;font-weight:800;color:#f8fafc;display:block;letter-spacing:-.02em}
+.stat b.green{color:#34d399}.stat b.accent{color:#38bdf8}.stat b.amber{color:#fbbf24}
+.stat span{font-size:15px;color:#94a3b8;display:block;margin-top:3px}
+.panel{position:absolute;right:60px;top:54px;width:420px;height:532px;background:rgba(9,16,30,.74);border:1px solid rgba(148,163,184,.2);border-radius:22px;padding:24px 24px 18px}
+.panel h3{font-size:16px;letter-spacing:.14em;color:#7dd3fc;font-weight:700;margin-bottom:13px}
+.memrow{margin-top:11px}
+.memlabel{display:flex;justify-content:space-between;font-size:15px;color:#cbd5e1;margin-bottom:5px}
+.memlabel b{color:#f8fafc;font-weight:700}
+.bar{height:17px;border-radius:7px;background:rgba(148,163,184,.14);overflow:hidden;display:flex}
+.seg{height:100%}
+.hot{background:linear-gradient(90deg,#0ea5e9,#38bdf8)}.idx{background:linear-gradient(90deg,#f59e0b,#fbbf24)}.dense{background:linear-gradient(90deg,#8b5cf6,#a78bfa)}.kv{background:linear-gradient(90deg,#10b981,#34d399)}.cold{background:linear-gradient(90deg,#f97316,#fb923c)}.file{background:linear-gradient(90deg,#64748b,#94a3b8)}
+.gpu{margin-top:25px}.gpu .bar{height:62px}.gputotal{font-size:14px;color:#64748b;margin-top:6px}
+.legend{display:grid;grid-template-columns:1fr 1fr;gap:8px 14px;margin-top:15px;font-size:13px;color:#94a3b8}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:7px}
+.note{position:absolute;right:60px;bottom:38px;width:420px;font-size:13px;color:#64748b;text-align:right}
+</style></head><body><div class="card"><div class="grid"></div>
+<div class="left">
+  <div class="pill">LOCAL INFERENCE ENGINE · RTX 2060 6GB · 32GB DDR4</div>
+  <h1>35B MoE at 256K<span class="line2">on a 6GB Laptop GPU</span></h1>
+  <div class="sub">Hand-written C++ / CUDA / x86-64 NASM.<br>Qwen4-35B-A3B UD-Q4_K_M. Exact FP16 KV.</div>
+</div>
+<div class="stats">
+  <div class="stat"><b class="green">40.7 tok/s</b><span>256K decode, full hot cache</span></div>
+  <div class="stat"><b class="accent">818 experts</b><span>1,528 MiB VRAM · 80.5% hit</span></div>
+  <div class="stat"><b class="amber">0.02s</b><span>cached prefix prefill</span></div>
+</div>
+<div class="panel">
+  <h3>WHERE 33GB OF MODEL LIVES</h3>
+  <div class="memrow"><div class="memlabel"><span>RTX 2060 · 6GB</span><b>used ~6GB</b></div>
+    <div class="bar gpu"><div class="seg hot" style="width:24.9%"></div><div class="seg idx" style="width:5.2%"></div><div class="seg dense" style="width:4.9%"></div><div class="seg file" style="width:65%"></div></div>
+    <div class="gputotal">hot experts 1,528 MiB · pooled indexer 320 MiB · dense Q8_0 ~300 MiB · runtime/rest</div>
+  </div>
+  <div class="memrow"><div class="memlabel"><span>Host RAM · 32GB</span><b>KV + cold preload</b></div>
+    <div class="bar"><div class="seg kv" style="width:31%"></div><div class="seg cold" style="width:69%"></div></div>
+    <div class="gputotal">FP16 KV 5 GiB (10 full-attn layers) · cold experts 11.1 GiB · rest file-mapped</div>
+  </div>
+  <div class="legend">
+    <div><i style="background:#38bdf8"></i>Hot experts</div><div><i style="background:#fbbf24"></i>Pooled indexer keys</div>
+    <div><i style="background:#a78bfa"></i>Q8_0 dense weights</div><div><i style="background:#34d399"></i>FP16 KV (pinned host)</div>
+    <div><i style="background:#fb923c"></i>Cold preload</div><div><i style="background:#94a3b8"></i>File-mapped GGUF</div>
+  </div>
+</div>
+<div class="note">Same laptop: Ryzen 7 4800H · RTX 2060 6GB · 32GB DDR4-3200 · Windows 11<br>Measured 256K layout: 818-slot hot profile.</div>
+</div></body></html>
