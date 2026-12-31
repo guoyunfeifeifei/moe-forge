@@ -3,9 +3,9 @@
 BPE tokenization via llama-tokenize, detokenization from GGUF vocab, Qwen4 chat template, default hot profile."""
 import argparse, json, os, re, struct, subprocess, sys
 
-DEFAULT_MODEL = os.environ.get("QWEN4_MODEL") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "models", "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf")
+DEFAULT_MODEL = r"D:\AI\Qwen4-35B-A3B\UD-Q4_K_M\Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"
 DEFAULT_ENGINE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build", "moe-forge-qwen4.exe")
-DEFAULT_TOK = os.environ.get("LLAMA_TOKENIZE", "llama-tokenize")
+DEFAULT_TOK = r"D:\AI\runtime\llama-cuda\llama-tokenize.exe"
 DEFAULT_PROFILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build", "hot_profile_qwen4.txt")
 DEFAULT_PROFILE_256K = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build", "hot_profile_qwen4_256k.txt")
 DEFAULT_COLD_256K = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build", "cold_profile_qwen4_256k.txt")

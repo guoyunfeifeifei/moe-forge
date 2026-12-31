@@ -11,7 +11,7 @@ import argparse, codecs, hashlib, json, os, re, struct, subprocess, sys, threadi
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_MODEL = os.environ.get("QWEN4_MODEL") or os.path.join(ROOT, "models", "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf")
+DEFAULT_MODEL = r"D:\AI\Qwen4-35B-A3B\UD-Q4_K_M\Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"
 DEFAULT_ENGINE_SINGLE = os.path.join(ROOT, "build", "moe-forge-qwen4.exe")
 DEFAULT_ENGINE_BATCH = os.path.join(ROOT, "build", "moe-forge-qwen4-batch.exe")
 DEFAULT_ENGINE = DEFAULT_ENGINE_BATCH if os.path.exists(DEFAULT_ENGINE_BATCH) else DEFAULT_ENGINE_SINGLE
@@ -345,7 +345,7 @@ class EngineClient:
                "--workers", str(args.workers), "--prio", str(args.prio)]
         if "batch" in os.path.basename(args.engine).lower():
             pb = getattr(args, "prefill_batch", None)
-            cmd += ["--prefill-batch", str(128 if pb is None else pb)]
+            cmd += ["--prefill-batch", str(512 if pb is None else pb)]
             if getattr(args, "gpu_kv_prefix", None) is not None:
                 cmd += ["--gpu-kv-prefix", str(args.gpu_kv_prefix)]
             if getattr(args, "snapshot_dir", None):
@@ -938,13 +938,13 @@ def main():
     ap = argparse.ArgumentParser(description="OpenAI-compatible local API for moe-forge-qwen4 (self-developed engine)")
     ap.add_argument("--model", default=DEFAULT_MODEL)
     ap.add_argument("--engine", default=DEFAULT_ENGINE, help="engine exe (default: batched qwen4 batch exe if present, else single-token exe)")
-    ap.add_argument("--prefill-batch", type=int, default=None, help="batched prefill chunk size for batch engine (default 128; 0 = per-token)")
+    ap.add_argument("--prefill-batch", type=int, default=None, help="batched prefill chunk size for batch engine (default 512; max 512; 0 = per-token)")
     ap.add_argument("--gpu-kv-prefix", type=int, default=None, help="large-ctx GPU KV prefix tokens for batch engine (default 16384; 0 disables)")
-    ap.add_argument("--snapshot-dir", default=None, help="batch engine prefix snapshot disk cache directory (default ./qwen4_snapshots)")
+    ap.add_argument("--snapshot-dir", default=None, help="batch engine prefix snapshot disk cache directory (default E:/qwen4_snapshots)")
     ap.add_argument("--ctx", type=int, default=262144)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8080)
-    ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--workers", type=int, default=16)
     ap.add_argument("--prio", type=int, default=2)
     ap.add_argument("--hot-load", default=None)
     ap.add_argument("--cold-load", default=None)

@@ -146,7 +146,8 @@ void quantize_q8k(const float* x, int64_t n, Q8KAct* out) {
     const int64_t nb = n / 256;
     const __m256 signmask = _mm256_set1_ps(-0.0f);
     const __m256i lo = _mm256_set1_epi32(-127), hi = _mm256_set1_epi32(127);
-    alignas(32) int32_t tmp[256];
+    const __m128i sign8 = _mm_set1_epi8((char)0x80);
+    const __m128i zero = _mm_setzero_si128();
     for (int64_t b = 0; b < nb; ++b) {
         Q8KAct* q = out + b;
         const float* xb = x + b * 256;
@@ -159,10 +160,18 @@ void quantize_q8k(const float* x, int64_t n, Q8KAct* out) {
         for (int i = 0; i < 256; i += 8) {
             __m256i iv = _mm256_cvtps_epi32(_mm256_mul_ps(_mm256_loadu_ps(xb + i), idv));
             iv = _mm256_min_epi32(_mm256_max_epi32(iv, lo), hi);
-            _mm256_store_si256((__m256i*)(tmp + i), iv);
+            __m128i ilo = _mm256_castsi256_si128(iv);
+            __m128i ihi = _mm256_extracti128_si256(iv, 1);
+            __m128i p16 = _mm_packs_epi32(ilo, ihi);
+            __m128i p8 = _mm_packs_epi16(p16, p16);
+            _mm_storel_epi64(reinterpret_cast<__m128i*>(q->qs + i), p8);
         }
-        for (int i = 0; i < 256; ++i) q->qs[i] = (int8_t)tmp[i];
-        for (int g = 0; g < 16; ++g) { int s = 0; const int8_t* p = q->qs + g * 16; for (int i = 0; i < 16; ++i) s += p[i]; q->bs16[g] = (float)s; }
+        for (int g = 0; g < 16; ++g) {
+            __m128i bytes = _mm_loadu_si128(reinterpret_cast<const __m128i*>(q->qs + g * 16));
+            __m128i sad = _mm_sad_epu8(_mm_xor_si128(bytes, sign8), zero);
+            int s = (int)_mm_cvtsi128_si64(sad) + (int)_mm_extract_epi64(sad, 1) - 2048;
+            q->bs16[g] = (float)s;
+        }
         for (int j = 0; j < 8; ++j) q->bs32[j] = q->bs16[2 * j] + q->bs16[2 * j + 1];
     }
 }
