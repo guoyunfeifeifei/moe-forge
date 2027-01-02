@@ -111,6 +111,7 @@ class Qwen4Tokenizer:
         self._cat_cache = {}
         self.IM_START = self.vocab.get("<|im_start|>", 248045)
         self.IM_END = self.vocab.get("<|im_end|>", 248046)
+        self.THINK_START = self.vocab.get("<think>", 248068)
         self.THINK_END = self.vocab.get("</think>", 248069)
         self.TOOL_CALL_START = self.vocab.get("<tool_call>", 248058)
         self.TOOL_CALL_END = self.vocab.get("</tool_call>", 248059)
@@ -298,9 +299,12 @@ class Qwen4Tokenizer:
                 if prefix_open and role == "system":
                     prefix_len = len(ids)
         ids.append(self.IM_START)
-        ids.extend(self.encode_text("assistant\n" + " thinking"))
+        ids.extend(self.encode_text("assistant\n"))
+        ids.append(self.THINK_START)
         if effort == "off":
+            ids.extend(self.encode_text("\n\n"))
             ids.append(self.THINK_END)
+            ids.extend(self.encode_text("\n\n"))
         return ids, prefix_len
 
     def chat_tokens(self, messages, effort="off", tools=None):
@@ -350,6 +354,9 @@ class EngineClient:
                 cmd += ["--gpu-kv-prefix", str(args.gpu_kv_prefix)]
             if getattr(args, "snapshot_dir", None):
                 cmd += ["--snapshot-dir", args.snapshot_dir]
+            sk = getattr(args, "spec_k", 0)
+            if sk and sk > 0:
+                cmd += ["--spec-k", str(sk)]
         if args.hot_load:
             cmd += ["--hot-load", args.hot_load]
         if args.cold_load and not args.no_preload:
@@ -944,7 +951,8 @@ def main():
     ap.add_argument("--ctx", type=int, default=262144)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8080)
-    ap.add_argument("--workers", type=int, default=16)
+    ap.add_argument("--workers", type=int, default=32)
+    ap.add_argument("--spec-k", type=int, default=128, help="n-gram speculative verify batch size (0 disables; 16-480)")
     ap.add_argument("--prio", type=int, default=2)
     ap.add_argument("--hot-load", default=None)
     ap.add_argument("--cold-load", default=None)
@@ -956,8 +964,8 @@ def main():
     a = ap.parse_args()
     ARGS = a
     if a.hot_load is None and not a.no_hot:
-        if a.ctx > 65536 and os.path.exists(DEFAULT_HOT_256K): a.hot_load = DEFAULT_HOT_256K
-        elif os.path.exists(DEFAULT_HOT): a.hot_load = DEFAULT_HOT
+        # For long ctx, the prefill-oriented 256K profile hurts decode; let prefill fill the hot cache adaptively.
+        if a.ctx <= 65536 and os.path.exists(DEFAULT_HOT): a.hot_load = DEFAULT_HOT
     if a.cold_load is None and a.ctx > 65536 and not a.no_preload and os.path.exists(DEFAULT_COLD_256K):
         a.cold_load = DEFAULT_COLD_256K
     sys.stderr.write("[api] loading tokenizer from GGUF...\n"); sys.stderr.flush()

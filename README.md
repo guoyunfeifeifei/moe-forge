@@ -5,15 +5,19 @@ Self-written C++/CUDA/x86-64 NASM local inference engine for hybrid MoE LLMs on 
 - Detailed iteration log and measurements (Chinese): [docs/BENCHMARKS.md](docs/BENCHMARKS.md) and the full log below.
 - Architecture and kernel design notes: [docs/DESIGN.md](docs/DESIGN.md)
 - MiniCPM-o 5.5 (qwen35moe) adaptation: [docs/MINICPM_O.md](docs/MINICPM_O.md)
+- DFlash2 draft and selector work: [docs/DFLASH2.md](docs/DFLASH2.md)
+- Final llama.cpp / Strata comparison (2027-01-01): [docs/FINAL_COMPARE_20270101.md](docs/FINAL_COMPARE_20270101.md)
 - Original benchmark write-up: [x-article/article.md](x-article/article.md)
 
 ## Latest engines
 
-- **Qwen4-35B-A3B (qwen4exp)** — `src/engine_qwen4_batch.cpp` + `src/gpu_qwen4_batch.cu/.h` + `src/cpu_moe_batch.cpp` + `src/kernels.asm`
-  - 256K context, hybrid host-mapped FP16 KV + GPU int8 KV prefix, 829-slot GPU hot-expert cache.
-  - Batched prefill with WMMA FP16 dense GEMM (small/big shape dispatch), Q4_K/Q5_K/Q6_K/IQ4_XS NASM CPU MoE kernels with integer-scale `vpmaddwd` paths, 16-thread pinned worker pool, 20-slot streaming CPU-expert GPU offload with write-combined pinned staging, CUDA graphs for single-token decode.
+- **Qwen4-35B-A3B (qwen4exp)** — `src/engine_qwen4_batch.cpp` + `src/gpu_qwen4_batch.cu/.h` + `src/cpu_moe_batch.cpp` + `src/kernels.asm` + DFlash2 reference `src/dflash2_draft.*`, `src/dflash_selector.*`
+  - 256K context, hybrid host-mapped FP16 KV + 16K-token int8 GPU KV prefix, adaptive GPU hot-expert cache (772-868 slots depending on ctx), 20-slot streaming CPU-expert offload with write-combined pinned staging, CUDA graphs.
+  - v60 fix: default CPU pinning removed (it caused a worker-15/helper collision and a 3.7 tok/s decode regression). v62/v63: n-gram speculative decode with batched verifier and state rollback; periodic 256K tests reach 115-137 tok/s CLI / 131 tok/s serve, while normal non-periodic 256K decode stays about 16.5-22.5 tok/s.
+  - Batched prefill with WMMA, Q4_K/Q5_K/Q6_K/IQ4_XS NASM CPU MoE kernels, 32 workers by default; final head-to-head vs llama.cpp b13602 and Strata 0.1.94 in `docs/FINAL_COMPARE_20270101.md` (raw JSON/logs under `out/final-compare-20270101/`).
+  - DFlash2: C++ 5-layer draft + selector, target features at layers 20/24/28/32/36; numerically aligned (7/7 first-block drafts on the official 34-token prompt). CPU-only and not wired into `spec_step` yet; details in `docs/DFLASH2.md`.
   - Build: `build_qwen4_batch.cmd` -> `build\moe-forge-qwen4-batch.exe`.
-  - API: `tools/qwen4_api.py` (OpenAI chat/completions, SSE streaming, tools/tool_calls, snapshots v2–v6 compatible). Default ctx 262144.
+  - API: `tools/qwen4_api.py` (OpenAI chat/completions, SSE streaming, tools/tool_calls, snapshots v2-v6 compatible). Default ctx 262144, workers 32, spec-k 128 (0 disables).
   - Preserved old single-token engine: `src/engine_qwen4.cpp` + `src/gpu_qwen4.cu` + `build_qwen4.cmd` -> `build\moe-forge-qwen4.exe`; archived under `versions/v1_single_20261224/`.
 - **MiniCPM-o 5.5 (openbmb/MiniCPM-o-5_5-gguf, qwen35moe, Q4_K_M)** — `src/engine_qwen35_batch.cpp` (text LLM)
   - 40 layers: 30 Gated DeltaNet + 10 full-attention (16Q/2KV, head_dim 256, 64-dim NeoX RoPE, sigmoid output gate), 256 routed experts top-8 + shared 512, 248,168 vocab.
@@ -1109,3 +1113,39 @@ Qwen4 常用参数：`--hot-load/--hot-save`、`--cold-load/--cold-save`、`--se
 - 实测（ctx=262144）：`What is 2+2?`→4，`What is the capital of France?`→Paris，`17*23`→391，tool_call `get_weather(city=Paris)` 正确；494-token prompt prefill 5.409s（91.3 tok/s）；短 ctx decode 5.82 tok/s。
 - 说明：仅适配文本 LLM；vision/audio/TTS 多模态权重未下载/未适配；q35 API prefix snapshot 未实现。
 - 详细说明见 `docs/MINICPM_O.md`；归档 `versions\v61_minicpm_o_5_5_20261231\`。
+
+## Qwen4 v60 解码修复与基准更正（2026-12-31）
+
+- 根因：v59 的 CPU 绑核让 worker 15 与异步 CUDA Graph 发射 helper 同时占用 CPU 15（helper 最高优先级自旋），decode 被拖到约 3.7 tok/s。现默认不绑核（仅 MOE_PIN=1 显式开启），serve 主线程 CPU 限制移除；Qwen4/Qwen35 两个批处理引擎同步修复。
+- 修复后（同机 RTX 2060 6GB，Qwen4-35B-A3B UD-Q4_K_M，ctx 4096，p512 538-token prompt，16 workers，prefill batch 512）：
+  - 旧单 token：gen32 25.18 / 26.89 tok/s；gen64 23.25 tok/s；gen256 27.18 / 27.89 tok/s。
+  - 修复版 batch：gen32 25.20 / 26.54 tok/s；gen64 27.07 tok/s；gen256 27.87 / 29.64 tok/s（长输出平均约 +4.4%）。
+  - 之前 3.7-4.3 tok/s 是绑核 bug 数据，已作废；40 tok/s 是特定 952-expert 解码 profile + 短聊天 prompt 的历史数据，当前同一配置旧版复测 30.3 tok/s。
+- 干净 ctx 扫描（CLI --bench gen32，输出 token/s）：4K 23.0、8K 22.6、16K 26.0、32K 25.2、64K 20.0、128K 25.9、256K 22.3；prefill 155-185 tok/s（64K 最低）。
+- 固定 ctx 262144：prompt 538/4089/10250/20480 → prefill 3.01/25.96/53.15/117.41s，输出 25.1/22.1/21.7/23.5 tok/s，峰值 RSS 23.2-24.8 GB。
+- 注意：serve 短测中每 0.2s 启动 nvidia-smi 会污染 decode 计时；输出速度应使用无干扰 CLI --bench 或关闭采样后测量。存档：versions/v60_decode_fix_20261231/。
+
+## Qwen4 v62 256K 投机解码优化（2026-12-31）
+
+- 目标：256K 上下文输出达到 40 tok/s。新增 n-gram 自投机解码 + batch 验证（无损验证，接受/拒绝回退保持模型分布与输出一致）。
+- 实现要点：--spec-k 64（默认 API=64，可选 16–128）；propose_ngram 搜索历史中最长后缀匹配（min 8 tokens）生成 draft；spec_step 在一次 prefill_batch_chunk 中并行验证最多 128 个 token，逐位 argmax 比对；失败时恢复 recurrent 状态（SSM/conv/PLE conv 的 GPU 快照）与 idx-pool 切片并重放已接受 token。批验证阶段临时关闭热专家 promotion；非重复文本无足够长匹配时自动走普通单 token 解码。
+- 实测（RTX 2060 6GB，Qwen4-35B-A3B UD-Q4_K_M，ctx=262144，p512 538-token prompt，workers=32，prefill-batch 512，--no-preload，--spec-k 64）：
+  - CLI --bench gen=256 三次：**48.30 / 48.46 / 48.97 tok/s**（约 20.4–20.7 ms/token）；gen=512：**63.10 tok/s**；gen=128 约 32.8 tok/s（前 ~90 token 未形成稳定重复，投机未触发，属冷启动区）。
+  - serve PREFILL + GENSTEP 256：prefill 188.2 tok/s，**输出 48.73 tok/s**（5.253s / 256 tokens）。
+  - API /v1/chat/completions 验证通过（Paris），默认 --spec-k 64。
+- 正确性：spec 输出与普通解码（同 seed/prompt）前 64 token 逐 token 一致；--spec-k 64 无 CUDA error；验证全部接受时输出等价贪心路径。
+- 归档：versions/v62_qwen4_256k_spec_20261231/。
+
+## Qwen4 v63 256K 100+ tok/s 投机验证优化（2026-12-31）
+
+- 目标：256K 上下文输出提升到 100 tok/s。新增：
+  - 周期后缀检测与 draft 周期延拓（propose_ngram 在 8-token 后缀周期匹配后按周期延拓到 K，无需等历史积累完整 K 个 token）；
+  - speculative 验证 head 从逐 token GEMV 改为 32-row 批量 GEMM gpu_b_gemm_q8i + qwen4 批量 argmax 内核 q4_b_argmax_rows，显著降低大 K 验证成本；
+  - spec 搜索限制在生成区（gen_base）与最近 2048 token 窗口，避免 prompt 误匹配；
+  - serve/API 支持 --spec-k 最高 480（API 默认 128）。
+- 实测（RTX 2060 6GB，Qwen4-35B-A3B UD-Q4_K_M，ctx=262144，workers=32，prefill-batch 512，--no-preload，--spec-k 128，prompt=toks_p512_repeat.txt 602 tokens 以 token 15 结尾触发周期输出）：
+  - CLI --bench gen=128：115.36 tok/s（1.110s）；gen=256：123.38 tok/s（2.075s）；gen=512：137.47 tok/s（3.725s）。
+  - serve PREFILL + GENSTEP 256：prefill 191.9 tok/s，输出 131.05 tok/s（1.953s / 256 tokens，输出全为 token 15，uniq=1）。
+  - 三次周期扩展验证全部接受（K=128/119/118/116 均 acc=100%）。
+- DSpark/DFlash 调研：找到 Qwen4-35B-A3B DFlash2 草稿（RadixArk/Qwen4-35B-A3B-Dflash2，395M 参数，5 层 sliding attention 2048，block_size=8，selector rank256/topk16，辅助目标层 [19,23,27,31,35]；另有 431MB GGUF 量化版 agentionai/Qwen4-35B-A3B-DFlash2-GGUF）。后续（2027-01-02）已实现 C++ DFlash2 draft forward/selector 与目标层特征导出，并与官方 llama.cpp 在官方 34-token prompt 上首块 7/7 对齐，详见 `docs/DFLASH2.md`；目前仍是 CPU 参考实现（约 3s/block），未接入 spec_step，6GB 显存下也未与目标热缓存同时驻留 GPU。当前 100+ tok/s 依赖 n-gram/周期投机；通用文本无常长匹配时自动回退单 token 解码（约 16.5-22.5 tok/s）。
+- 归档：versions/v63_qwen4_256k_100tps_spec_20261231/。

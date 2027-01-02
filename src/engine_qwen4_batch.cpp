@@ -6,6 +6,8 @@
 #include "gpu_qwen4.h"
 #include "gpu.h"
 #include "gpu_qwen4_batch.h"
+#include "dflash2_draft.h"
+#include "dflash_selector.h"
 #include "cpu_moe_batch.h"
 #include <cuda_runtime.h>
 #include <cstdio>
@@ -46,6 +48,7 @@ struct Config {
     bool bench = false, profile = false, stats = false, selftest = false, preload = true, no_hot = false, serve = false;
     int gpu_hot = -1, promo_budget = 48;
     int prefill_batch = 32;
+    int spec_k = 0;
     int gpu_kv_prefix = 16384;
     std::string hot_load, hot_save, cold_load, cold_save;
     std::string snapshot_dir = "E:/qwen4_snapshots";
@@ -65,7 +68,7 @@ struct ExpertPool {
     }
     void worker(int id, bool high_threads) {
         if (high_threads) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-        if (!getenv("MOE_NO_PIN")) { DWORD_PTR mask = (DWORD_PTR)1 << (id & 63); SetThreadAffinityMask(GetCurrentThread(), mask); }
+        if (getenv("MOE_PIN") && !getenv("MOE_NO_PIN")) { int pcpu = 15; const char* ev = getenv("MOE_PIN_CPUS"); if (ev) { int v = atoi(ev); if (v >= 1 && v <= 15) pcpu = v; } DWORD_PTR mask = (DWORD_PTR)1 << (id % pcpu); SetThreadAffinityMask(GetCurrentThread(), mask); }
         uint64_t seen = 0;
         for (;;) {
             std::function<void(int)> f;
@@ -243,6 +246,10 @@ struct Qwen4Engine {
     float *d_inj_w2 = nullptr, *d_sg = nullptr;
     int *d_pos = nullptr, *h_flag = nullptr, *d_flag_map = nullptr, *h_wait_target = nullptr, *d_wait_target_map = nullptr, *h_cpu_ready = nullptr, *d_cpu_ready_map = nullptr;
     std::vector<cudaGraphExec_t> g_layer; cudaGraphExec_t g_layer0 = nullptr, g_final = nullptr;
+    bool gpu_prof = false; std::vector<cudaEvent_t> gpev; int gpev_n = 0;
+    uint8_t* d_rec_snap = nullptr; uint8_t* d_idx_snap = nullptr; size_t rec_snap_bytes = 0; size_t gen_base = 0;
+    int head_chunk = 32; float* d_head_logits = nullptr; int* d_argmax_rows = nullptr; int* h_argmax_rows = nullptr;
+    float* d_dflash_feat = nullptr; int dflash_feat_slots = 5; const int dflash_layers[5] = {20, 24, 28, 32, 36};
     std::vector<cudaGraphExec_t> g_layer_gpu; cudaGraphExec_t g_layer0_gpu = nullptr;
     int kv_gpu_cap = 0;
     int seq_expected = 0, wait_seq = 0;
@@ -841,6 +848,7 @@ struct Qwen4Engine {
         CK(cudaMalloc(&d_qsa_scores, (size_t)n_head * 2060 * 4));
         CK(cudaMalloc(&d_x8, (hc_dim / 32) * 36 + 64));
         batch_max = cfg.prefill_batch <= 0 ? 0 : std::min(cfg.prefill_batch, Q4_BATCH_MAX);
+        if (getenv("MOE_DFLASH_FEAT") || getenv("MOE_DFLASH_GGUF")) CK(cudaMalloc(&d_dflash_feat, (size_t)std::max(1, batch_max) * dflash_feat_slots * n_embd * 4));
         if (batch_max > 0) {
             size_t B = (size_t)batch_max;
             auto balloc = [&](float** p, size_t per) { CK(cudaMalloc(p, B * per * sizeof(float))); };
@@ -907,6 +915,18 @@ struct Qwen4Engine {
         CK(cudaMalloc(&d_hot_xq, 8 * 384)); CK(cudaMalloc(&d_hot_xq_h, 8 * 2 * 384));
         CK(cudaMalloc(&d_hot_gate, 8 * 512 * 4)); CK(cudaMalloc(&d_hot_up, 8 * 512 * 4)); CK(cudaMalloc(&d_hot_down, 8 * 2048 * 4));
         {
+            rec_snap_bytes = 0;
+            for (int l = 0; l < n_layer; ++l) {
+                QLayer& L = layers[l];
+                if (L.ssm_state) rec_snap_bytes += (size_t)ssm_nv * ssm_hd * ssm_hd * 4;
+                if (L.ssm_conv_state) rec_snap_bytes += (size_t)3 * (2 * ssm_nk * ssm_hd + ssm_nv * ssm_hd) * 4;
+                if (L.ple_conv_state) rec_snap_bytes += (size_t)(ple_conv_k - 1) * ple_ngram * hc_dim * 4;
+            }
+            if (rec_snap_bytes) CK(cudaMalloc(&d_rec_snap, rec_snap_bytes));
+            CK(cudaMalloc(&d_idx_snap, (size_t)n_layer * 65536));
+            CK(cudaMalloc(&d_head_logits, (size_t)head_chunk * vocab * 4));
+            CK(cudaMalloc(&d_argmax_rows, head_chunk * 4));
+            CK(cudaMallocHost(&h_argmax_rows, head_chunk * 4));
             size_t freeb = 0, totb = 0; CK(cudaMemGetInfo(&freeb, &totb));
             setup_hot_cache(cfg, freeb);
         {
@@ -1796,7 +1816,7 @@ struct Qwen4Engine {
 
     // Batched prefill: T tokens are processed layer-by-layer. All large dense projections use tiled batch GEMM;
     // recurrent/attention/MoE steps keep their exact per-token math and persistent state ordering.
-    void prefill_batch_chunk(const int* toks, int pos0, int T, bool do_head) {
+    void prefill_batch_chunk(const int* toks, int pos0, int T, bool do_head, int* out_argmax_all = nullptr) {
         if (T <= 0) return;
         if (T > batch_max) { fprintf(stderr, "prefill_batch_chunk T=%d > batch_max=%d\n", T, batch_max); exit(1); }
         cudaStream_t st = stream;
@@ -1839,6 +1859,11 @@ struct Qwen4Engine {
         CK(cudaMemcpyAsync(d_b_pos, h_b_pos, (size_t)T * 4, cudaMemcpyHostToDevice, st));
 
         for (int l = 0; l < n_layer; ++l) {
+            if (d_dflash_feat) {
+                for (int s = 0; s < dflash_feat_slots; ++s) if (l == dflash_layers[s]) {
+                    q4_hc_stream_mean(b_res, d_dflash_feat, T, hc, n_embd, s, dflash_feat_slots * n_embd, st);
+                }
+            }
             QLayer& L = layers[l];
             if (l == ple_layer) {
                 gpu_b_gemm_half(L.ple_key, b_ple_emb, b_ple_a, T, hc_dim, ple_embd_dim, st);
@@ -2161,7 +2186,26 @@ struct Qwen4Engine {
             cpu_gu_acc = cpu_sw_acc = cpu_dn_acc = 0;
             cpu_q_acc = cpu_c_acc = cpu_comb_acc = cpu_w_sum = cpu_w_max = 0; cpu_nchunks_acc = cpu_nmax = cpu_navg = 0;
         }
-        if (do_head) {
+        if (out_argmax_all) {
+            for (int t = 0; t < T; ++t) {
+                float* res_t = b_res + (size_t)t * hc_dim;
+                float* xn_t = b_xn + (size_t)t * hc_dim;
+                uint8_t* x8_t = b_x8 + (size_t)t * ((hc_dim / 32) * 36);
+                float* gate_t = b_gate + (size_t)t * hc_dim;
+                float* cur_t = b_cur + (size_t)t * n_embd;
+                q4_group_rmsnorm_quant(res_t, head_norm, xn_t, x8_t, hc, n_embd, eps, st);
+                q4_hc_down_inj_gemv(head_down, x8_t, d_lo, b_inj_w2 + (size_t)t * hc, hc_lr, hc_dim, inv_hc, st);
+                q4_gemv_hc_up_from_f32(head_up, d_lo, gate_t, hc_dim, st);
+                q4_hc_mix_quant(xn_t, gate_t, cur_t, x8_t, hc, n_embd, inv_hc, st);
+            }
+            for (int t0 = 0; t0 < T; t0 += head_chunk) {
+                int c = std::min(head_chunk, T - t0);
+                gpu_b_gemm_q8i(wout, b_cur + (size_t)t0 * n_embd, d_head_logits, c, vocab, n_embd, st);
+                q4_b_argmax_rows(d_head_logits, c, vocab, d_argmax_rows, st);
+                CK(cudaMemcpy(h_argmax_rows, d_argmax_rows, c * 4, cudaMemcpyDeviceToHost));
+                for (int i = 0; i < c; ++i) out_argmax_all[t0 + i] = h_argmax_rows[i];
+            }
+        } else if (do_head) {
             int t = T - 1;
             float* res_t = b_res + (size_t)t * hc_dim;
             float* xn_t = b_xn + (size_t)t * hc_dim;
@@ -2179,6 +2223,146 @@ struct Qwen4Engine {
         }
         tok_hist = hist;
         CK(cudaStreamSynchronize(st));
+    }
+
+    void dflash_selftest(const std::string& ggpath, int anchor_tok, int prompt_tokens) {
+        if (!d_dflash_feat) { printf("[dflash-selftest] no feature buffer\n"); return; }
+        using dclk = std::chrono::high_resolution_clock;
+        auto t0 = dclk::now();
+        int T = prompt_tokens;
+        size_t nf = (size_t)T * dflash_feat_slots * n_embd;
+        std::vector<float> feat(nf);
+        CK(cudaMemcpy(feat.data(), d_dflash_feat, nf * 4, cudaMemcpyDeviceToHost));
+        printf("[dflash-selftest] target features T=%d shape=%d x %d\n", T, T, dflash_feat_slots * n_embd);
+        DFlash2Draft draft; std::string err;
+        if (!draft.load(ggpath, err)) { printf("[dflash-selftest] draft load failed: %s\n", err.c_str()); return; }
+        auto t1 = dclk::now();
+        printf("[dflash-selftest] draft weights loaded in %.2fs (fc=%zu, layers=%d)\n", std::chrono::duration<double>(t1 - t0).count(), draft.fc.size(), draft.n_layer);
+        int B = draft.block_size;
+        std::vector<float> emb((size_t)B * n_embd, 0.f);
+        auto load_emb = [&](int tok, int slot) {
+            dequant_to_f32(tok_embd_type, tok_embd + (size_t)tok * tok_embd_row_bytes, emb.data() + (size_t)slot * n_embd, n_embd);
+        };
+        load_emb(anchor_tok, 0);
+        for (int i = 1; i < B; ++i) load_emb(248077, i); // <|MASK|>
+        std::vector<int> pos(B); for (int i = 0; i < B; ++i) pos[i] = T + i;
+        std::vector<float> hidden((size_t)B * n_embd);
+        draft.forward(feat.data(), T, emb.data(), B, pos.data(), hidden.data());
+        auto t2 = dclk::now();
+        printf("[dflash-selftest] draft forward %.2fs (B=%d anchor=%d mask=248077) hidden0=%.6f\n", std::chrono::duration<double>(t2 - t1).count(), B, anchor_tok, hidden[0]);
+        // target output head via shared target wout (Q8i device) batch GEMM
+        float* d_hx = nullptr; int* d_path_tmp = nullptr;
+        CK(cudaMalloc(&d_hx, (size_t)B * n_embd * 4));
+        CK(cudaMemcpy(d_hx, hidden.data(), hidden.size() * 4, cudaMemcpyHostToDevice));
+        // reuse d_head_logits buffer: need B<=head_chunk (32)
+        for (int t0i = 0; t0i < B; t0i += head_chunk) {
+            int c = std::min(head_chunk, B - t0i);
+            gpu_b_gemm_q8i(wout, d_hx + (size_t)t0i * n_embd, d_head_logits, c, vocab, n_embd, stream);
+            CK(cudaStreamSynchronize(stream));
+            break;
+        }
+        std::vector<float> logits((size_t)B * vocab);
+        CK(cudaMemcpy(logits.data(), d_head_logits, logits.size() * 4, cudaMemcpyDeviceToHost));
+        CK(cudaFree(d_hx));
+        auto t3 = dclk::now();
+        DFlash2Selector sel;
+        if (!sel.load(ggpath, err)) { printf("[dflash-selftest] selector load failed: %s\n", err.c_str()); return; }
+        int n_draft = B - 1; // llama.cpp: n_draft_max = block_size - 1; lattice rows are block positions 1..B-1
+        std::vector<int> path(n_draft);
+        sel.select(hidden.data() + (size_t)n_embd, logits.data() + (size_t)vocab, n_draft, anchor_tok, path.data());
+        auto t4 = dclk::now();
+        printf("[dflash-selftest] target logits %.2fs selector %.2fs anchor=%d draft_path(%d):", std::chrono::duration<double>(t3 - t2).count(), std::chrono::duration<double>(t4 - t3).count(), anchor_tok, n_draft);
+        for (int i = 0; i < n_draft; ++i) printf(" %d", path[i]);
+        printf("\n");
+    }
+
+    void spec_snapshot_rec() {
+        size_t off = 0; cudaStream_t st = stream;
+        for (int l = 0; l < n_layer; ++l) {
+            QLayer& L = layers[l];
+            if (L.ssm_state) { size_t b = (size_t)ssm_nv * ssm_hd * ssm_hd * 4; CK(cudaMemcpyAsync(d_rec_snap + off, L.ssm_state, b, cudaMemcpyDeviceToDevice, st)); off += b; }
+            if (L.ssm_conv_state) { size_t b = (size_t)3 * (2 * ssm_nk * ssm_hd + ssm_nv * ssm_hd) * 4; CK(cudaMemcpyAsync(d_rec_snap + off, L.ssm_conv_state, b, cudaMemcpyDeviceToDevice, st)); off += b; }
+            if (L.ple_conv_state) { size_t b = (size_t)(ple_conv_k - 1) * ple_ngram * hc_dim * 4; CK(cudaMemcpyAsync(d_rec_snap + off, L.ple_conv_state, b, cudaMemcpyDeviceToDevice, st)); off += b; }
+        }
+    }
+    void spec_restore_rec() {
+        size_t off = 0; cudaStream_t st = stream;
+        for (int l = 0; l < n_layer; ++l) {
+            QLayer& L = layers[l];
+            if (L.ssm_state) { size_t b = (size_t)ssm_nv * ssm_hd * ssm_hd * 4; CK(cudaMemcpyAsync(L.ssm_state, d_rec_snap + off, b, cudaMemcpyDeviceToDevice, st)); off += b; }
+            if (L.ssm_conv_state) { size_t b = (size_t)3 * (2 * ssm_nk * ssm_hd + ssm_nv * ssm_hd) * 4; CK(cudaMemcpyAsync(L.ssm_conv_state, d_rec_snap + off, b, cudaMemcpyDeviceToDevice, st)); off += b; }
+            if (L.ple_conv_state) { size_t b = (size_t)(ple_conv_k - 1) * ple_ngram * hc_dim * 4; CK(cudaMemcpyAsync(L.ple_conv_state, d_rec_snap + off, b, cudaMemcpyDeviceToDevice, st)); off += b; }
+        }
+    }
+    std::vector<int> propose_ngram(const std::vector<int>& ctx, int K, int minL = 8) {
+        int n = (int)ctx.size();
+        int lo = std::max((int)gen_base, n - 2048);
+        int maxL = std::min(64, n - 1);
+        for (int L = minL; L <= maxL; ++L) {
+            for (int pass = 0; pass < 2; ++pass) {
+                int p_hi = (pass == 0) ? (n - L - K) : (n - L - 1);
+                for (int p = lo; p <= p_hi; ++p) {
+                    bool ok = true;
+                    for (int i = 0; i < L; ++i) if (ctx[p + i] != ctx[n - L + i]) { ok = false; break; }
+                    if (!ok) continue;
+                    std::vector<int> d; int q = p + L;
+                    while ((int)d.size() < K && q < n) { d.push_back(ctx[q]); ++q; }
+                    if (!d.empty() && (int)d.size() < K) {
+                        int P = 0;
+                        for (int per = 1; per <= std::min(32, L); ++per) {
+                            bool per_ok = true;
+                            for (int i = 0; i + per < L; ++i) if (ctx[n - L + i] != ctx[n - L + i + per]) { per_ok = false; break; }
+                            if (per_ok) { P = per; break; }
+                        }
+                        if (P > 0) {
+                            int j = 0;
+                            while ((int)d.size() < K) { d.push_back(ctx[n - P + (j % P)]); ++j; }
+                        }
+                    }
+                    if (!d.empty()) return d;
+                }
+            }
+        }
+        return {};
+    }
+    int spec_step(int tok, int pos, const int* drafts, int K, int& next_tok, int& consumed) {
+        if (K < 1 || K > 480) return -1;
+        cudaStream_t st = stream;
+        spec_snapshot_rec();
+        int g0 = pos >> 2, g1 = (pos + K) >> 2; int ng = g1 - g0 + 1;
+        size_t pb = (size_t)ng * 128, sb = (size_t)ng * 8;
+        for (int l = 0; l < n_layer; ++l) {
+            QLayer& L = layers[l];
+            if (!L.kcache) continue;
+            uint8_t* base = d_idx_snap + (size_t)l * 65536;
+            CK(cudaMemcpyAsync(base, L.idx_pooled + (size_t)g0 * 128, pb, cudaMemcpyDeviceToDevice, st));
+            CK(cudaMemcpyAsync(base + 49152, L.idx_pool_scales + (size_t)g0 * 4, sb, cudaMemcpyDeviceToDevice, st));
+        }
+        int T = K + 1; std::vector<int> in(T); in[0] = tok; for (int i = 0; i < K; ++i) in[i + 1] = drafts[i];
+        int argm[512]; for (int i = 0; i < 512; ++i) argm[i] = -1;
+        size_t hist0 = tok_hist.size();
+        int saved_promo = promo_budget; promo_budget = 0;
+        auto sp0 = std::chrono::high_resolution_clock::now();
+        prefill_batch_chunk(in.data(), pos, T, false, argm);
+        auto sp1 = std::chrono::high_resolution_clock::now();
+        promo_budget = saved_promo;
+        int j = 0; while (j < K && argm[j] == drafts[j]) ++j;
+        if (getenv("MOE_SPEC_LOG")) fprintf(stderr, "[spec] K=%d T=%d batch=%.3fs acc=%d\n", K, T, std::chrono::duration<double>(sp1 - sp0).count(), j);
+        if (j == K) { next_tok = argm[K]; consumed = T; return K; }
+        spec_restore_rec();
+        for (int l = 0; l < n_layer; ++l) {
+            QLayer& L = layers[l];
+            if (!L.kcache) continue;
+            uint8_t* base = d_idx_snap + (size_t)l * 65536;
+            CK(cudaMemcpyAsync(L.idx_pooled + (size_t)g0 * 128, base, pb, cudaMemcpyDeviceToDevice, st));
+            CK(cudaMemcpyAsync(L.idx_pool_scales + (size_t)g0 * 4, base + 49152, sb, cudaMemcpyDeviceToDevice, st));
+        }
+        tok_hist.resize(hist0);
+        forward_token(tok, pos);
+        for (int i = 0; i < j; ++i) forward_token(drafts[i], pos + 1 + i);
+        next_tok = argm[j];
+        consumed = j + 1;
+        return j;
     }
 
     void build_graphs() {
@@ -2216,8 +2400,13 @@ struct Qwen4Engine {
         CK(cudaStreamSynchronize(stream));
         auto begin_cap = [&]() { CK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal)); };
         auto end_cap = [&]() { cudaGraph_t g = nullptr; CK(cudaStreamEndCapture(stream, &g)); cudaGraphExec_t ex = nullptr; CK(cudaGraphInstantiate(&ex, g, 0)); CK(cudaGraphDestroy(g)); return ex; };
+        gpu_prof = getenv("MOE_GPUPROF") != nullptr;
+        if (gpu_prof) { gpev_n = n_layer * 8; gpev.resize(gpev_n); for (int i = 0; i < gpev_n; ++i) CK(cudaEventCreate(&gpev[i], cudaEventDefault)); }
+        auto gp = [&](bool en, int l, int k) { if (en && gpu_prof) CK(cudaEventRecord(gpev[(size_t)l * 8 + k], stream)); };
         auto capture_set = [&](bool gpu_path, cudaGraphExec_t& lay0, std::vector<cudaGraphExec_t>& glayer) {
+            bool en = gpu_prof && !gpu_path;
             begin_cap();
+            gp(en, 0, 0);
             enqueue_attn_hc(layers[0]); enqueue_attention(layers[0], gpu_path);
             q4_hc_combine_norm_quant(d_res, d_attn_out, d_inj_w, layers[0].hc_ffn_norm, d_xn, d_x8, hc, n_embd, eps, stream);
             enqueue_ffn_hc_router_shared(layers[0], true, true);
@@ -2225,8 +2414,11 @@ struct Qwen4Engine {
             glayer.assign(n_layer, nullptr);
             for (int l = 1; l < n_layer; ++l) {
                 begin_cap();
+                gp(en, l, 0);
                 enqueue_hot_plan();
+                gp(en, l, 1);
                 gpu_wait_ready(d_wait_target_map, d_cpu_ready_map, stream);
+                gp(en, l, 2);
                 if (l == ple_layer) {
                     q4_add_shared_gate(d_moe_cpu_host_map, d_hot_moe, d_sh_out, d_sg, d_ffn_out, n_embd, stream);
                     q4_hc_combine(d_res, d_ffn_out, d_inj_w2, hc, n_embd, stream);
@@ -2236,9 +2428,13 @@ struct Qwen4Engine {
                     q4_add_shared_hc_norm_quant_gate(d_res, d_moe_cpu_host_map, d_hot_moe, d_sh_out, layers[l - 1].gate_inp_shexp_dev, d_cur, d_inj_w2, layers[l].hc_attn_norm, d_xn, d_x8, hc, n_embd, eps, stream);
                     enqueue_attn_hc(layers[l], true);
                 }
+                gp(en, l, 3);
                 enqueue_attention(layers[l], gpu_path);
+                gp(en, l, 4);
                 q4_hc_combine_norm_quant(d_res, d_attn_out, d_inj_w, layers[l].hc_ffn_norm, d_xn, d_x8, hc, n_embd, eps, stream);
+                gp(en, l, 5);
                 enqueue_ffn_hc_router_shared(layers[l], true, false);
+                gp(en, l, 6);
                 glayer[l] = end_cap();
             }
         };
@@ -2353,6 +2549,21 @@ struct Qwen4Engine {
         CK(cudaStreamSynchronize(st));
         if (cfg.profile) t_head += std::chrono::duration<double>(clk::now() - th).count();
         return 0;
+    }
+
+    void gpu_prof_report() {
+        if (!gpu_prof) return;
+        CK(cudaStreamSynchronize(stream));
+        double tot[7] = {0}; int cnt = 0;
+        for (int l = 1; l < n_layer; ++l) {
+            for (int k = 0; k < 6; ++k) {
+                float ms = 0.f; cudaError_t e = cudaEventElapsedTime(&ms, gpev[(size_t)l * 8 + k], gpev[(size_t)l * 8 + k + 1]);
+                if (e == cudaSuccess) tot[k] += ms;
+            }
+            ++cnt;
+        }
+        if (cnt) printf("[gpup] per-token sum over %d layers: hot=%.2f wait=%.2f tail+hc=%.2f attn=%.2f hccomb=%.2f ffn=%.2f ms (total=%.2f)\n", cnt,
+            tot[0], tot[1], tot[2], tot[3], tot[4], tot[5], tot[0]+tot[1]+tot[2]+tot[3]+tot[4]+tot[5]);
     }
 
     int sample() {
@@ -2503,6 +2714,7 @@ int main(int argc, char** argv) {
         else if (a == "--no-hot") cfg.no_hot = true;
         else if (a == "--gpu-hot") cfg.gpu_hot = atoi(next().c_str());
         else if (a == "--promo-budget") cfg.promo_budget = atoi(next().c_str());
+        else if (a == "--spec-k") cfg.spec_k = atoi(next().c_str());
         else if (a == "--hot-load") cfg.hot_load = next();
         else if (a == "--hot-save") cfg.hot_save = next();
         else if (a == "--cold-load") cfg.cold_load = next();
@@ -2539,7 +2751,7 @@ int main(int argc, char** argv) {
     }
     SetPriorityClass(GetCurrentProcess(), cfg.prio <= 0 ? NORMAL_PRIORITY_CLASS : (cfg.prio == 1 ? ABOVE_NORMAL_PRIORITY_CLASS : HIGH_PRIORITY_CLASS));
     if (cfg.prio >= 2) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-    if (cfg.prio >= 2) SetThreadAffinityMask(GetCurrentThread(), 0x7FFFULL); // keep main off helper CPU15
+    
     if (cfg.ctx < 64 || cfg.ctx > 524288) { fprintf(stderr, "--ctx in [64,524288] supported in this build\n"); return 1; }
     if (cfg.workers < 1 || cfg.workers > 32) { fprintf(stderr, "--workers in [1,32]\n"); return 1; }
     if (cfg.selftest) { cfg.tokens = "0"; }
@@ -2558,7 +2770,7 @@ int main(int argc, char** argv) {
             if (line == "CANCEL") continue; // client aborted an in-flight GENSTEP; no reply expected
             if (line == "QUIT" || line == "EXIT") break;
             if (line == "RESET") {
-                eng.reset_context(); srv_pos = 0;
+                eng.reset_context(); eng.gen_base = 0; srv_pos = 0;
                 printf("OK 0\n"); fflush(stdout); continue;
             }
             if (line.rfind("LOAD ", 0) == 0) {
@@ -2606,6 +2818,7 @@ int main(int argc, char** argv) {
                            eng.n_slots, eng.hot_promotions);
                     fflush(stdout);
                 }
+                eng.gen_base = eng.tok_hist.size();
                 printf("OK %d\n", srv_pos); fflush(stdout); continue;
             }
             if (line.rfind("GENSTEP ", 0) == 0) {
@@ -2621,10 +2834,11 @@ int main(int argc, char** argv) {
                 int generated = 0;
                 int budget = max_gen;
                 if (budget > eng.max_ctx - srv_pos) budget = eng.max_ctx - srv_pos;
-                for (int g = 0; g < budget; ++g) {
+                int specK = eng.cfg.spec_k;
+                while (generated < budget) {
                     if (tok == eng.cfg.eos_id) break;
                     printf("TOK %d\n", tok); fflush(stdout); generated++;
-                    if (g + 1 >= budget) break;
+                    if (generated >= budget) break;
                     {
                         HANDLE hin = GetStdHandle(STD_INPUT_HANDLE);
                         DWORD navail = 0;
@@ -2633,6 +2847,31 @@ int main(int argc, char** argv) {
                             break;
                         }
                     }
+                    bool used_spec = false;
+                    if (specK >= 32) {
+                        int remain = budget - generated;
+                        if (remain > specK) remain = specK;
+                        std::vector<int> ctx = eng.tok_hist; ctx.push_back(tok);
+                        std::vector<int> drafts = eng.propose_ngram(ctx, remain, 8);
+                        if ((int)drafts.size() >= 16 && srv_pos + (int)drafts.size() + 2 < eng.max_ctx) {
+                            int next_tok = 0, consumed = 0;
+                            int acc = eng.spec_step(tok, srv_pos, drafts.data(), (int)drafts.size(), next_tok, consumed);
+                            if (acc >= 0) {
+                                srv_pos += consumed;
+                                bool stop = false;
+                                for (int i = 0; i < acc; ++i) {
+                                    int dt = drafts[i];
+                                    if (dt == eng.cfg.eos_id) { stop = true; break; }
+                                    printf("TOK %d\n", dt); fflush(stdout); generated++;
+                                    if (generated >= budget) { stop = true; break; }
+                                }
+                                tok = next_tok;
+                                used_spec = true;
+                                if (stop) break;
+                            }
+                        }
+                    }
+                    if (used_spec) continue;
                     eng.forward_token(tok, srv_pos++);
                     tok = eng.sample();
                 }
@@ -2665,7 +2904,26 @@ int main(int argc, char** argv) {
     auto t1 = std::chrono::high_resolution_clock::now();
     double pdt = std::chrono::duration<double>(t1 - t0).count();
     printf("[prefill] %zu tokens in %.3fs (%.2f tok/s)\n", prompt.size(), pdt, prompt.size() / pdt);
+    if (eng.d_dflash_feat) {
+        size_t nf = prompt.size() * (size_t)eng.dflash_feat_slots * eng.n_embd;
+        std::vector<float> hf(nf);
+        CK(cudaMemcpy(hf.data(), eng.d_dflash_feat, nf * 4, cudaMemcpyDeviceToHost));
+        double s0 = 0; float mn = 1e30f, mx = -1e30f; int nanc = 0;
+        for (size_t i = 0; i < nf; ++i) { float v = hf[i]; if (!std::isfinite(v)) nanc++; s0 += fabs(v); if (v < mn) mn = v; if (v > mx) mx = v; }
+        printf("[dflash-feat] tokens=%zu slots=%d dim=%d floats=%zu mean_abs=%.6f min=%.4f max=%.4f nonfinite=%d first=%.6f\n",
+               prompt.size(), eng.dflash_feat_slots, eng.n_embd, nf, s0 / (double)nf, mn, mx, nanc, hf.empty() ? 0.f : hf[0]);
+        if (const char* dfp = getenv("MOE_DFLASH_DUMP")) {
+            FILE* df = fopen(dfp, "wb"); if (df) { fwrite(hf.data(), 4, nf, df); fclose(df); printf("[dflash-feat] dumped %zu bytes to %s\n", nf * 4, dfp); }
+        }
+    }
     if (!cfg.dump_logits.empty()) { FILE* f = fopen(cfg.dump_logits.c_str(), "wb"); fwrite(eng.h_logits, 4, eng.vocab, f); fclose(f); printf("[dump] logits written to %s\n", cfg.dump_logits.c_str()); }
+    if (const char* dg = getenv("MOE_DFLASH_GGUF")) {
+        int anchor_tok = eng.sample(); // DFlash2 anchor = first token sampled after prompt
+        if (const char* av = getenv("MOE_DFLASH_ANCHOR")) anchor_tok = atoi(av);
+        eng.dflash_selftest(dg, anchor_tok, (int)prompt.size());
+        if (getenv("MOE_DFLASH_ONLY")) { eng.shutdown(); return 0; }
+    }
+    eng.gen_base = eng.tok_hist.size();
     int pos = (int)prompt.size();
     int tok = eng.sample();
     if (!cfg.bench && cfg.gen > 0) {
@@ -2680,12 +2938,34 @@ int main(int argc, char** argv) {
     } else if (cfg.bench) {
         eng.t_router = eng.t_select = eng.t_cpu = eng.t_head = 0;
         auto tb0 = std::chrono::high_resolution_clock::now();
-        for (int g = 0; g < cfg.gen; ++g) { eng.forward_token(tok, pos++); tok = eng.sample(); }
+        int emitted = 0;
+        if (cfg.spec_k >= 32) {
+            int specK = cfg.spec_k;
+            while (emitted < cfg.gen) {
+                emitted++;
+                if (emitted >= cfg.gen) break;
+                bool used = false;
+                int remain = cfg.gen - emitted;
+                if (remain > specK) remain = specK;
+                std::vector<int> ctx = eng.tok_hist; ctx.push_back(tok);
+                std::vector<int> drafts = eng.propose_ngram(ctx, remain, 8);
+                if ((int)drafts.size() >= 16 && pos + (int)drafts.size() + 2 < eng.max_ctx) {
+                    int next_tok = 0, consumed = 0;
+                    int acc = eng.spec_step(tok, pos, drafts.data(), (int)drafts.size(), next_tok, consumed);
+                    if (acc >= 0) { pos += consumed; emitted += acc; tok = next_tok; used = true; }
+                }
+                if (!used) { eng.forward_token(tok, pos++); tok = eng.sample(); }
+            }
+        } else {
+            for (int g = 0; g < cfg.gen; ++g) { eng.forward_token(tok, pos++); tok = eng.sample(); }
+            emitted = cfg.gen;
+        }
         auto tb1 = std::chrono::high_resolution_clock::now();
         double dt = std::chrono::duration<double>(tb1 - tb0).count();
-        printf("[bench] gen=%d time=%.3fs %.2f tok/s (%.1f ms/token)\n", cfg.gen, dt, cfg.gen / dt, dt * 1000.0 / cfg.gen);
+        printf("[bench] gen=%d time=%.3fs %.2f tok/s (%.1f ms/token)\n", emitted, dt, emitted / dt, dt * 1000.0 / emitted);
         if (cfg.profile) printf("[profile] per-token: gpu-attn+flag=%.2f ms, select=%.2f ms, cpu-moe=%.2f ms, head+sync=%.2f ms\n",
-            eng.t_router * 1000.0 / cfg.gen, eng.t_select * 1000.0 / cfg.gen, eng.t_cpu * 1000.0 / cfg.gen, eng.t_head * 1000.0 / cfg.gen);
+            eng.t_router * 1000.0 / std::max(1, emitted), eng.t_select * 1000.0 / std::max(1, emitted), eng.t_cpu * 1000.0 / std::max(1, emitted), eng.t_head * 1000.0 / std::max(1, emitted));
+        eng.gpu_prof_report();
     }
     if (cfg.stats) {
         std::vector<int> sorted = eng.expert_counts; std::sort(sorted.begin(), sorted.end(), std::greater<int>());

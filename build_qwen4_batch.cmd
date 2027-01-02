@@ -8,6 +8,6 @@ if not defined NVCC set NVCC=nvcc
 if not exist build mkdir build
 "%NASM%" -f win64 -o build\kernels.obj src\kernels.asm
 if errorlevel 1 exit /b 1
-"%NVCC%" -O3 -std=c++20 -arch=sm_75 -Xcompiler "/O2 /EHsc /W3 /utf-8 /arch:AVX2" -Isrc src\gpu.cu src\gpu_qwen4.cu src\gpu_qwen4_batch.cu src\gguf.cpp src\quant_ref.cpp src\cpu_moe_batch.cpp src\engine_qwen4_batch.cpp build\kernels.obj psapi.lib -o build\moe-forge-qwen4-batch.exe
+"%NVCC%" -O3 -std=c++20 -arch=sm_75 -Xcompiler "/O2 /EHsc /W3 /utf-8 /arch:AVX2" -Isrc src\gpu.cu src\gpu_qwen4.cu src\gpu_qwen4_batch.cu src\gguf.cpp src\quant_ref.cpp src\cpu_moe_batch.cpp src\engine_qwen4_batch.cpp src\dflash2_draft.cpp src\dflash_selector.cpp build\kernels.obj psapi.lib -o build\moe-forge-qwen4-batch.exe
 if errorlevel 1 exit /b 1
 echo BUILD OK: build\moe-forge-qwen4-batch.exe

@@ -1,0 +1,90 @@
+[
+  {
+    "ctx": 262144,
+    "prompt_file": "prompt_short.txt",
+    "rc": 0,
+    "wall": 17.4,
+    "ngl": 99,
+    "ncmoe": 99,
+    "prompt_tokens": 12,
+    "prompt_ms": 3188.46,
+    "prefill_tok_s": 3.76,
+    "gen_runs": 15,
+    "eval_ms": 2039.14,
+    "decode_tok_s": 7.36,
+    "errors": [
+      "0.01.334.607 W common_fit_params: failed to fit params to free device memory: n_gpu_layers already set by user to 99, abort"
+    ],
+    "tail": [
+      "0.14.401.738 I common_perf_print: unaccounted time =       1.26 ms /   0.0 %      (total - sampling - prompt eval - eval) / (total)",
+      "0.14.401.739 I common_perf_print:    graphs reused =         14",
+      "0.14.401.740 I common_perf_print:   graph reallocs =          0    /     0        (same size) / (changed size)"
+    ]
+  },
+  {
+    "ctx": 262144,
+    "prompt_file": "prompt_p512.txt",
+    "rc": 0,
+    "wall": 39.4,
+    "ngl": 99,
+    "ncmoe": 99,
+    "prompt_tokens": 515,
+    "prompt_ms": 24106.74,
+    "prefill_tok_s": 21.36,
+    "gen_runs": 15,
+    "eval_ms": 1635.23,
+    "decode_tok_s": 9.17,
+    "errors": [
+      "0.01.344.508 W common_fit_params: failed to fit params to free device memory: n_gpu_layers already set by user to 99, abort"
+    ],
+    "tail": [
+      "0.34.267.804 I common_perf_print: unaccounted time =       4.03 ms /   0.0 %      (total - sampling - prompt eval - eval) / (total)",
+      "0.34.267.804 I common_perf_print:    graphs reused =         14",
+      "0.34.267.805 I common_perf_print:   graph reallocs =          0    /     0        (same size) / (changed size)"
+    ]
+  },
+  {
+    "ctx": 262144,
+    "prompt_file": "prompt_p4096.txt",
+    "rc": 0,
+    "wall": 133.3,
+    "ngl": 99,
+    "ncmoe": 99,
+    "prompt_tokens": 4065,
+    "prompt_ms": 116901.75,
+    "prefill_tok_s": 34.77,
+    "gen_runs": 15,
+    "eval_ms": 1704.88,
+    "decode_tok_s": 8.8,
+    "errors": [
+      "0.01.399.084 W common_fit_params: failed to fit params to free device memory: n_gpu_layers already set by user to 99, abort"
+    ],
+    "tail": [
+      "2.07.103.811 I common_perf_print: unaccounted time =      19.25 ms /   0.0 %      (total - sampling - prompt eval - eval) / (total)",
+      "2.07.103.812 I common_perf_print:    graphs reused =         14",
+      "2.07.103.813 I common_perf_print:   graph reallocs =          7    /     0        (same size) / (changed size)"
+    ]
+  },
+  {
+    "ctx": 262144,
+    "prompt_file": "prompt_p10240.txt",
+    "rc": 0,
+    "wall": 299.8,
+    "ngl": 99,
+    "ncmoe": 99,
+    "prompt_tokens": 10225,
+    "prompt_ms": 283343.38,
+    "prefill_tok_s": 36.09,
+    "gen_runs": 15,
+    "eval_ms": 1868.83,
+    "decode_tok_s": 8.03,
+    "errors": [
+      "0.01.360.011 W common_fit_params: failed to fit params to free device memory: n_gpu_layers already set by user to 99, abort"
+    ],
+    "tail": [
+      "4.53.532.023 I common_perf_print: unaccounted time =      28.90 ms /   0.0 %      (total - sampling - prompt eval - eval) / (total)",
+      "4.53.532.024 I common_perf_print:    graphs reused =         13",
+      "4.53.532.026 I common_perf_print:   graph reallocs =         20    /     0        (same size) / (changed size)"
+    ]
+  }
+]

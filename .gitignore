@@ -12,3 +12,4 @@ __pycache__/
 qwen4_snapshots/
 models/
 .env
+!out/final-compare-20270101/*.log

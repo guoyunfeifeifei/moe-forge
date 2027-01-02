@@ -2399,3 +2399,40 @@ __global__ void k_q35_gdn_norm_gated(const float* __restrict__ out_f32, const fl
 extern "C" void q35_gdn_norm_gated(const float* out_f32, const float* z, const float* nw, float* core, int T, int n_vh, int hd, float eps, cudaStream_t s) {
     k_q35_gdn_norm_gated<<<dim3(n_vh, T), 128, 0, s>>>(out_f32, z, nw, core, T, n_vh, hd, eps);
 }
+
+__global__ void k_q4_b_argmax_rows(const float* __restrict__ logits, int n, int* __restrict__ out) {
+    int t = blockIdx.x;
+    const float* x = logits + (size_t)t * n;
+    int tid = threadIdx.x, lane = tid & 31, wid = tid >> 5;
+    __shared__ float sv[8]; __shared__ int si[8];
+    float mv = -1e30f; int mi = 0;
+    for (int i = tid; i < n; i += blockDim.x) { float v = x[i]; if (v > mv || (v == mv && i < mi)) { mv = v; mi = i; } }
+    #pragma unroll
+    for (int off = 16; off > 0; off >>= 1) {
+        float ov = __shfl_down_sync(0xffffffffu, mv, off);
+        int oi = __shfl_down_sync(0xffffffffu, mi, off);
+        if (ov > mv || (ov == mv && oi < mi)) { mv = ov; mi = oi; }
+    }
+    if (lane == 0) { sv[wid] = mv; si[wid] = mi; }
+    __syncthreads();
+    if (tid == 0) {
+        float bv = sv[0]; int bi = si[0];
+        for (int w = 1; w < 8; ++w) if (sv[w] > bv || (sv[w] == bv && si[w] < bi)) { bv = sv[w]; bi = si[w]; }
+        out[t] = bi;
+    }
+}
+extern "C" void q4_b_argmax_rows(const float* logits, int T, int n, int* out, cudaStream_t s) {
+    k_q4_b_argmax_rows<<<T, 256, 0, s>>>(logits, n, out);
+}
+
+__global__ void k_q4_hc_stream_mean(const float* __restrict__ x, float* __restrict__ out, int T, int hc, int n, int slot, int total) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    int t = blockIdx.y;
+    if (t >= T || i >= n) return;
+    float sum = 0.f;
+    for (int s = 0; s < hc; ++s) sum += x[(size_t)t * (hc * n) + (size_t)s * n + i];
+    out[(size_t)t * total + (size_t)slot * n + i] = sum / (float)hc;
+}
+extern "C" void q4_hc_stream_mean(const float* res, float* out, int T, int hc, int n, int slot, int total, cudaStream_t s) {
+    k_q4_hc_stream_mean<<<dim3((n + 255) / 256, T), 256, 0, s>>>(res, out, T, hc, n, slot, total);
+}

@@ -1,0 +1,148 @@
+[
+  {
+    "ctx": 4096,
+    "prompt_file": "prompt_short.txt",
+    "rc": 0,
+    "wall": 13.1,
+    "ngl": 99,
+    "ncmoe": 99,
+    "prompt_tokens": 12,
+    "prompt_ms": 1948.49,
+    "prefill_tok_s": 6.16,
+    "gen_runs": 15,
+    "eval_ms": 1476.03,
+    "decode_tok_s": 10.16,
+    "errors": [],
+    "tail": [
+      "0.10.745.578 I common_perf_print: unaccounted time =       1.10 ms /   0.0 %      (total - sampling - prompt eval - eval) / (total)",
+      "0.10.745.578 I common_perf_print:    graphs reused =         14",
+      "0.10.745.580 I common_perf_print:   graph reallocs =          0    /     0        (same size) / (changed size)"
+    ]
+  },
+  {
+    "ctx": 8192,
+    "prompt_file": "prompt_short.txt",
+    "rc": 0,
+    "wall": 11.8,
+    "ngl": 99,
+    "ncmoe": 99,
+    "prompt_tokens": 12,
+    "prompt_ms": 1918.28,
+    "prefill_tok_s": 6.26,
+    "gen_runs": 15,
+    "eval_ms": 1425.66,
+    "decode_tok_s": 10.52,
+    "errors": [],
+    "tail": [
+      "0.09.611.606 I common_perf_print: unaccounted time =       1.09 ms /   0.0 %      (total - sampling - prompt eval - eval) / (total)",
+      "0.09.611.607 I common_perf_print:    graphs reused =         14",
+      "0.09.611.608 I common_perf_print:   graph reallocs =          0    /     0        (same size) / (changed size)"
+    ]
+  },
+  {
+    "ctx": 16384,
+    "prompt_file": "prompt_short.txt",
+    "rc": 0,
+    "wall": 12.3,
+    "ngl": 99,
+    "ncmoe": 99,
+    "prompt_tokens": 12,
+    "prompt_ms": 1979.66,
+    "prefill_tok_s": 6.06,
+    "gen_runs": 15,
+    "eval_ms": 1507.94,
+    "decode_tok_s": 9.95,
+    "errors": [],
+    "tail": [
+      "0.09.992.273 I common_perf_print: unaccounted time =       1.25 ms /   0.0 %      (total - sampling - prompt eval - eval) / (total)",
+      "0.09.992.274 I common_perf_print:    graphs reused =         14",
+      "0.09.992.275 I common_perf_print:   graph reallocs =          0    /     0        (same size) / (changed size)"
+    ]
+  },
+  {
+    "ctx": 32768,
+    "prompt_file": "prompt_short.txt",
+    "rc": 0,
+    "wall": 12.3,
+    "ngl": 99,
+    "ncmoe": 99,
+    "prompt_tokens": 12,
+    "prompt_ms": 1993.75,
+    "prefill_tok_s": 6.02,
+    "gen_runs": 15,
+    "eval_ms": 1493.98,
+    "decode_tok_s": 10.04,
+    "errors": [],
+    "tail": [
+      "0.10.012.573 I common_perf_print: unaccounted time =       1.11 ms /   0.0 %      (total - sampling - prompt eval - eval) / (total)",
+      "0.10.012.574 I common_perf_print:    graphs reused =         14",
+      "0.10.012.575 I common_perf_print:   graph reallocs =          0    /     0        (same size) / (changed size)"
+    ]
+  },
+  {
+    "ctx": 65536,
+    "prompt_file": "prompt_short.txt",
+    "rc": 0,
+    "wall": 12.1,
+    "ngl": 99,
+    "ncmoe": 99,
+    "prompt_tokens": 12,
+    "prompt_ms": 1913.31,
+    "prefill_tok_s": 6.27,
+    "gen_runs": 15,
+    "eval_ms": 1522.09,
+    "decode_tok_s": 9.85,
+    "errors": [
+      "0.01.395.389 W common_fit_params: failed to fit params to free device memory: n_gpu_layers already set by user to 99, abort"
+    ],
+    "tail": [
+      "0.09.723.845 I common_perf_print: unaccounted time =       1.18 ms /   0.0 %      (total - sampling - prompt eval - eval) / (total)",
+      "0.09.723.846 I common_perf_print:    graphs reused =         14",
+      "0.09.723.847 I common_perf_print:   graph reallocs =          0    /     0        (same size) / (changed size)"
+    ]
+  },
+  {
+    "ctx": 131072,
+    "prompt_file": "prompt_short.txt",
+    "rc": 0,
+    "wall": 12.7,
+    "ngl": 99,
+    "ncmoe": 99,
+    "prompt_tokens": 12,
+    "prompt_ms": 2409.8,
+    "prefill_tok_s": 4.98,
+    "gen_runs": 15,
+    "eval_ms": 1559.8,
+    "decode_tok_s": 9.62,
+    "errors": [
+      "0.01.337.508 W common_fit_params: failed to fit params to free device memory: n_gpu_layers already set by user to 99, abort"
+    ],
+    "tail": [
+      "0.10.254.984 I common_perf_print: unaccounted time =       1.06 ms /   0.0 %      (total - sampling - prompt eval - eval) / (total)",
+      "0.10.254.985 I common_perf_print:    graphs reused =         14",
+      "0.10.254.986 I common_perf_print:   graph reallocs =          0    /     0        (same size) / (changed size)"
+    ]
+  },
+  {
+    "ctx": 262144,
+    "prompt_file": "prompt_short.txt",
+    "rc": 0,
+    "wall": 17.4,
+    "ngl": 99,
+    "ncmoe": 99,
+    "prompt_tokens": 12,
+    "prompt_ms": 2622.81,
+    "prefill_tok_s": 4.58,
+    "gen_runs": 15,
+    "eval_ms": 1870.18,
+    "decode_tok_s": 8.02,
+    "errors": [
+      "0.01.320.647 W common_fit_params: failed to fit params to free device memory: n_gpu_layers already set by user to 99, abort"
+    ],
+    "tail": [
+      "0.14.402.144 I common_perf_print: unaccounted time =       1.13 ms /   0.0 %      (total - sampling - prompt eval - eval) / (total)",
+      "0.14.402.145 I common_perf_print:    graphs reused =         14",
+      "0.14.402.146 I common_perf_print:   graph reallocs =          0    /     0        (same size) / (changed size)"
+    ]
+  }
+]

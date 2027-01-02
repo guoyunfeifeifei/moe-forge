@@ -65,7 +65,7 @@ struct ExpertPool {
     }
     void worker(int id, bool high_threads) {
         if (high_threads) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-        if (!getenv("MOE_NO_PIN")) { DWORD_PTR mask = (DWORD_PTR)1 << (id & 63); SetThreadAffinityMask(GetCurrentThread(), mask); }
+        if (getenv("MOE_PIN") && !getenv("MOE_NO_PIN")) { int pcpu = 15; const char* ev = getenv("MOE_PIN_CPUS"); if (ev) { int v = atoi(ev); if (v >= 1 && v <= 15) pcpu = v; } DWORD_PTR mask = (DWORD_PTR)1 << (id % pcpu); SetThreadAffinityMask(GetCurrentThread(), mask); }
         uint64_t seen = 0;
         for (;;) {
             std::function<void(int)> f;
@@ -2886,7 +2886,7 @@ int main(int argc, char** argv) {
     }
     SetPriorityClass(GetCurrentProcess(), cfg.prio <= 0 ? NORMAL_PRIORITY_CLASS : (cfg.prio == 1 ? ABOVE_NORMAL_PRIORITY_CLASS : HIGH_PRIORITY_CLASS));
     if (cfg.prio >= 2) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-    if (cfg.prio >= 2) SetThreadAffinityMask(GetCurrentThread(), 0x7FFFULL); // keep main off helper CPU15
+    
     if (cfg.ctx < 64 || cfg.ctx > 524288) { fprintf(stderr, "--ctx in [64,524288] supported in this build\n"); return 1; }
     if (cfg.workers < 1 || cfg.workers > 32) { fprintf(stderr, "--workers in [1,32]\n"); return 1; }
     if (cfg.selftest) { cfg.tokens = "0"; }

@@ -55,4 +55,6 @@ void q35_attn_prep(const float* qraw, const float* kraw, const float* vraw, cons
 void q35_attn_dense(const float* q_out, const float* gate, const void* kcache, const void* vcache,
                     int max_ctx, int pos0, int T, float* out, cudaStream_t s);
 void q35_gdn_norm_gated(const float* out_f32, const float* z, const float* nw, float* core, int T, int n_vh, int hd, float eps, cudaStream_t s);
+void q4_b_argmax_rows(const float* logits, int T, int n, int* out, cudaStream_t s);
+void q4_hc_stream_mean(const float* res, float* out, int T, int hc, int n, int slot, int total, cudaStream_t s);
 }
